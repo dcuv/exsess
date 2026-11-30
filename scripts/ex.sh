@@ -125,13 +125,17 @@ fi
 
 RECORDING_ACTIVE=0
 RECORDING_OK=0
+ABORTED=0
 printf '%s\n' "$EXERCISE_ID" > "$ACTIVE_EXERCISE_FILE"
 
 cleanup() {
     stty echo 2>/dev/null || true
     if [ "$RECORDING_ACTIVE" -eq 1 ] && [ -x "$REC_SCRIPT" ]; then
-        # rec.sh stop exits non-zero if ffmpeg died or the file is unusable
-        if "$REC_SCRIPT" stop; then
+        # rec.sh stop exits non-zero if ffmpeg died or the file is unusable.
+        # On abort the video is renamed so this exercise ID can be reused.
+        if [ "$ABORTED" -eq 1 ]; then
+            "$REC_SCRIPT" stop --aborted
+        elif "$REC_SCRIPT" stop; then
             RECORDING_OK=1
         fi
         RECORDING_ACTIVE=0
@@ -139,7 +143,7 @@ cleanup() {
     rm -f "$ACTIVE_EXERCISE_FILE"
 }
 
-trap 'cleanup; exit 130' INT TERM
+trap 'ABORTED=1; cleanup; exit 130' INT TERM
 
 if [ "$RECORD_VIDEO" = "yes" ]; then
     if [ ! -x "$REC_SCRIPT" ]; then

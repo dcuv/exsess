@@ -42,7 +42,8 @@ case "$1" in
 esac
 EOF
 
-# ffmpeg: behaviour chosen by FAKE_FFMPEG_MODE (ok, startfail, die, empty).
+# ffmpeg: behaviour chosen by FAKE_FFMPEG_MODE
+# (ok, startfail, startfail_partial, die, empty).
 # Python is used because a background shell script cannot trap SIGINT.
 cat > "$STUBS/ffmpeg" <<'EOF'
 #!/usr/bin/env python3
@@ -52,6 +53,9 @@ mode = os.environ.get("FAKE_FFMPEG_MODE", "ok")
 if "-n" in sys.argv and os.path.exists(out):
     sys.exit(1)
 if mode == "startfail":
+    sys.exit(1)
+if mode == "startfail_partial":
+    open(out, "w").write("PARTIAL\n")
     sys.exit(1)
 if mode != "empty":
     with open(out, "w") as f:
@@ -150,6 +154,11 @@ check "pid file cleaned up" test ! -e .rec.pid
 FAKE_FFMPEG_MODE=empty sh "$SCRIPTS/rec.sh" start 03 > /dev/null 2>&1
 sh "$SCRIPTS/rec.sh" stop > /dev/null 2>&1
 eq "missing output file -> stop exits 1" "1" "$?"
+FAKE_FFMPEG_MODE=startfail_partial sh "$SCRIPTS/rec.sh" start 04 > /dev/null 2>&1
+eq "partial output on failed start -> exit 1" "1" "$?"
+check "partial output moved aside, not deleted" bash -c "ls '$OUTPUT_DIR'/TEST01/TEST01_04.failed-*.mp4 >/dev/null 2>&1"
+sh "$SCRIPTS/rec.sh" start 04 > /dev/null 2>&1 && sh "$SCRIPTS/rec.sh" stop > /dev/null 2>&1
+eq "retry after failed start records exercise 04" "0" "$?"
 
 echo "ex.sh: decimal turn IDs and exercise numbering"
 new_env
@@ -190,6 +199,24 @@ check "reports video FAILED" grep -q "FAILED" "$ENV/ex.out"
 check "does not claim video saved" bash -c "! grep -q 'Video recording saved' '$ENV/ex.out'"
 check ".active_exercise cleaned up" test ! -e .active_exercise
 
+echo "ex.sh: aborted exercise"
+new_env
+answers 3
+bash "$SCRIPTS/ex.sh" --rec < /dev/null > "$ENV/ex.out" 2>&1 &
+EXPID=$!
+sleep 1.5
+kill -TERM "$EXPID"
+wait "$EXPID"
+eq "abort -> exit 130" "130" "$?"
+check "abort writes no row" test "$(wc -l < "$SDIR/exercises.csv")" -eq 1
+check "aborted video renamed" bash -c "ls '$OUTPUT_DIR'/TEST01/TEST01_01.aborted-*.mp4 >/dev/null 2>&1"
+check "no recording left running" test ! -e .rec.pid
+answers 3
+run_ex 0.8 --rec
+eq "rerun after abort -> exit 0" "0" "$?"
+check "rerun records exercise 01" test -s "$OUTPUT_DIR/TEST01/TEST01_01.mp4"
+eq "rerun row is exercise 01" "01,TEST01_01,03" "$(last_row | cut -d, -f1-3)"
+
 echo "ex.sh: write failures"
 new_env
 answers 1
@@ -205,6 +232,21 @@ else
     eq "unwritable exercises.csv -> exit 1" "1" "$rc"
     check "prints the row for manual recovery" grep -q "02,TEST01_02,01" "$ENV/ex.out"
 fi
+
+echo "ses.sh: open/close round trip"
+new_env
+rm -f .session
+sh "$SCRIPTS/ses.sh" open > "$ENV/open.out" 2>&1
+eq "open -> exit 0" "0" "$?"
+NEWDIR=$(cat .session 2>/dev/null)
+NEWCODE=$(basename "$NEWDIR")
+check "session.yml written" grep -q "^code: $NEWCODE$" "$NEWDIR/session.yml"
+check "session recorded in sessions.csv" grep -q "^$NEWCODE,sessions/$NEWCODE," data/sessions.csv
+sh "$SCRIPTS/ses.sh" open > /dev/null 2>&1
+eq "second open refused" "1" "$?"
+sh "$SCRIPTS/ses.sh" close > /dev/null 2>&1
+eq "close without exercises -> exit 0" "0" "$?"
+check ".session removed" test ! -e .session
 
 echo "ses.sh: close keeps the session if export fails"
 new_env
@@ -246,9 +288,15 @@ eq "existing DNI reuses its user_uuid" "11,uuid-08,DNI08" "$(tail -n 1 "$SDIR/su
 eq "first_registration preserved" "2026-01-01T00:00:00Z" "$(grep '^DNI08,' data/users.csv | cut -d, -f3)"
 check "last_registration updated" bash -c "[ \"\$(grep '^DNI08,' data/users.csv | cut -d, -f4)\" != 2026-01-01T00:00:00Z ]"
 eq "users.csv still has one row for DNI08" "1" "$(grep -c '^DNI08,' data/users.csv)"
+# Digit-only IDs must match as strings: 123 is not 0123
+echo "0123,uuid-0123,2026-01-01T00:00:00Z,2026-01-01T00:00:00Z" >> data/users.csv
+answers 123 "" "" "" Male Right Yes
+sh "$SCRIPTS/new.sh" > /dev/null 2>&1
+check "DNI 123 does not reuse 0123's user_uuid" bash -c "[ \"\$(tail -n 1 '$SDIR/subjects.csv' | cut -d, -f3)\" != uuid-0123 ]"
+eq "DNI 0123 row untouched" "0123,uuid-0123,2026-01-01T00:00:00Z,2026-01-01T00:00:00Z" "$(grep '^0123,' data/users.csv)"
 answers NEW1 "" "" "" Female Left No
 sh "$SCRIPTS/new.sh" > /dev/null 2>&1
-eq "new DNI gets turn 12" "12,NEW1" "$(tail -n 1 "$SDIR/subjects.csv" | cut -d, -f1,4)"
+eq "new DNI gets turn 13" "13,NEW1" "$(tail -n 1 "$SDIR/subjects.csv" | cut -d, -f1,4)"
 eq "new DNI added to users.csv" "1" "$(grep -c '^NEW1,' data/users.csv)"
 
 echo "migrate.sh"

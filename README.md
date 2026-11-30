@@ -260,6 +260,7 @@ If `exercise_id` is omitted, `rec.sh` reads it from `.active_exercise` (written 
 - `start` refuses to overwrite an existing recording and exits with an error. Move or rename the old file first.
 - `stop` exits non-zero and prints `Recording FAILED` if ffmpeg stopped on its own during the recording, had to be force-killed, or left a missing, empty or unreadable file (checked with `ffprobe`).
 - `status` exits non-zero if the recording process died; run `stop` to check the result and clean up.
+- Nothing is deleted. If ffmpeg fails at startup, any partial file is renamed to `*.failed-<time>.mp4`. If an exercise is cancelled (Ctrl-C in `ex.sh`), the video is renamed to `*.aborted-<time>.mp4`. Either way the exercise ID can be recorded again.
 
 **Output:**
 - `$OUTPUT_DIR/SESSION_CODE/SESSION_CODE_EXERCISE_ID.mp4` (e.g. `~/Videos/exsess/A1B2C3/A1B2C3_01.mp4`)

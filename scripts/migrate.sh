@@ -75,7 +75,7 @@ for SUBJECTS_CSV in $SUBJECTS_FILES; do
 done
 if [ "$SCHEMA_ERRORS" -ne 0 ]; then
     echo >&2
-    echo "Aborting: $SCHEMA_ERRORS file(s) have an unsupported schema. No files were modified." >&2
+    echo "Aborting: $SCHEMA_ERRORS file(s) have an unsupported schema. No session CSV files were modified." >&2
     echo "Supported subjects.csv headers:" >&2
     echo "  $SUBJECTS_LEGACY" >&2
     echo "  $SUBJECTS_CURRENT" >&2

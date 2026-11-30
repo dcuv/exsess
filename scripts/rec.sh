@@ -31,6 +31,8 @@ usage() {
     echo "                       If exercise_id is omitted, checks $ACTIVE_EXERCISE_FILE."
     echo "  stop                 Stop current recording and flush MP4 cleanly."
     echo "                       Exits non-zero if the recording failed."
+    echo "  stop --aborted       Stop and rename the video to *.aborted-<time>.mp4"
+    echo "                       (used by ex.sh when an exercise is cancelled)."
     echo "  status               Show recording status and details."
     echo ""
     echo "Environment Variables (optional overrides):"
@@ -157,7 +159,8 @@ start_recording() {
     # -nostdin: prevents ffmpeg from grabbing terminal stdin
     # -c:v libx264 -preset ultrafast -crf 23: fast, low-overhead x264 video compression
     # -c:a aac: standard AAC audio stream
-    # -n: never overwrite the output file (second guard after the check above)
+    # -n: never overwrite the output file (second guard after the check above;
+    # note ffmpeg then exits immediately, which the startup check reports)
     ffmpeg -nostdin -n \
         $FFMPEG_ARGS \
         -c:v libx264 -preset ultrafast -crf 23 \
@@ -177,6 +180,12 @@ start_recording() {
         echo "Error: ffmpeg failed to start. Check log:" >&2
         cat "$LOG_FILE" >&2
         rm -f "$PID_FILE"
+        # Move any partial output aside (never delete) so a retry is not
+        # blocked by "already exists"
+        if [ -e "$OUTPUT_FILE" ]; then
+            FAILED_FILE="${OUTPUT_FILE%.mp4}.failed-$(date +%Y%m%dT%H%M%S).mp4"
+            mv -n "$OUTPUT_FILE" "$FAILED_FILE" && echo "Partial output moved to: $FAILED_FILE" >&2
+        fi
         exit 1
     fi
 
@@ -184,6 +193,9 @@ start_recording() {
 }
 
 stop_recording() {
+    ABORTED=0
+    [ "$1" = "--aborted" ] && ABORTED=1
+
     if [ ! -f "$PID_FILE" ]; then
         echo "No recording in progress (no $PID_FILE found)."
         exit 0
@@ -219,6 +231,16 @@ stop_recording() {
     fi
 
     rm -f "$PID_FILE"
+
+    # Exercise was aborted (no timing row will be written): keep the video
+    # under a different name so the exercise ID can be recorded again
+    if [ "$ABORTED" -eq 1 ] && [ -n "$OUTPUT_FILE" ]; then
+        BASE="${OUTPUT_FILE%.mp4}.aborted-$(date +%Y%m%dT%H%M%S)"
+        [ -e "$OUTPUT_FILE" ] && mv -n "$OUTPUT_FILE" "$BASE.mp4" && \
+            echo "Aborted recording kept as: $BASE.mp4"
+        [ -e "$LOG_FILE" ] && mv -n "$LOG_FILE" "$BASE.ffmpeg.log"
+        exit 0
+    fi
 
     # Check the result
     if [ -z "$OUTPUT_FILE" ]; then
@@ -268,7 +290,7 @@ case "$1" in
         start_recording "$2"
         ;;
     stop)
-        stop_recording
+        stop_recording "$2"
         ;;
     status)
         status_recording

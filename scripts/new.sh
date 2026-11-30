@@ -35,7 +35,7 @@ get_or_create_user_uuid() {
         # User exists - update last_registration in place (via temp file)
         tmp_file="${users_file}.tmp.$$"
         if ! awk -F, -v OFS=, -v id="$user_id" -v ts="$timestamp" \
-                'NR > 1 && $1 == id { $4 = ts } { print }' "$users_file" > "$tmp_file" \
+                'NR > 1 && ($1 "") == (id "") { $4 = ts } { print }' "$users_file" > "$tmp_file" \
            || ! mv -f "$tmp_file" "$users_file"; then
             rm -f "$tmp_file"
             echo "Error: Could not update $users_file" >&2

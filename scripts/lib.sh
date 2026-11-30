@@ -28,8 +28,9 @@ is_valid_user_id() {
 
 # csv_field_by_key FILE KEY FIELD
 # Print column FIELD of the first row of FILE whose first column equals KEY
-# exactly (literal comparison, no regular expressions). Skips the header.
+# exactly (literal string comparison: no regular expressions, and "0123" does
+# not match "123"). Skips the header.
 csv_field_by_key() {
     awk -F, -v key="$2" -v field="$3" \
-        'NR > 1 && $1 == key { print $field; exit }' "$1"
+        'NR > 1 && ($1 "") == (key "") { print $field; exit }' "$1"
 }
