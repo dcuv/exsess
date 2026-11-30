@@ -1,6 +1,9 @@
 #!/bin/sh
 
+. "$(dirname "$0")/lib.sh"
+
 SESSION_FILE=".session"
+# PID_FILE holds the ffmpeg PID on line 1 and the output file path on line 2
 PID_FILE=".rec.pid"
 ACTIVE_EXERCISE_FILE=".active_exercise"
 
@@ -27,6 +30,7 @@ usage() {
     echo "  start [exercise_id]  Start recording for a given Exercise ID (e.g. 01 or 1)."
     echo "                       If exercise_id is omitted, checks $ACTIVE_EXERCISE_FILE."
     echo "  stop                 Stop current recording and flush MP4 cleanly."
+    echo "                       Exits non-zero if the recording failed."
     echo "  status               Show recording status and details."
     echo ""
     echo "Environment Variables (optional overrides):"
@@ -70,7 +74,7 @@ start_recording() {
 
     # Check if already recording
     if [ -f "$PID_FILE" ]; then
-        PID=$(cat "$PID_FILE")
+        PID=$(head -n 1 "$PID_FILE")
         if kill -0 "$PID" 2>/dev/null; then
             echo "Already recording (PID: $PID). Run '$0 stop' first."
             exit 1
@@ -94,12 +98,11 @@ start_recording() {
         exit 1
     fi
 
-    # Validate numeric and format to 2 digits (e.g. 1 -> 01)
-    if ! printf '%s\n' "$EXERCISE_INPUT" | grep -Eq '^[0-9]+$'; then
-        echo "Error: Exercise ID must be numeric (e.g. 1, 01)." >&2
+    # Validate as decimal and format to 2 digits (e.g. 1 -> 01, 08 -> 08)
+    if ! EXERCISE_ID=$(normalize_id "$EXERCISE_INPUT"); then
+        echo "Error: Exercise ID must be a positive number (e.g. 1, 01)." >&2
         exit 1
     fi
-    EXERCISE_ID=$(printf "%02d" "$EXERCISE_INPUT")
 
     # Check video device
     if [ ! -e "$VIDEO_DEV" ]; then
@@ -109,10 +112,20 @@ start_recording() {
 
     # Ensure session-specific output directory exists
     SESSION_OUTPUT_DIR="$OUTPUT_DIR/$SESSION_CODE"
-    mkdir -p "$SESSION_OUTPUT_DIR"
+    if ! mkdir -p "$SESSION_OUTPUT_DIR"; then
+        echo "Error: Could not create output directory: $SESSION_OUTPUT_DIR" >&2
+        exit 1
+    fi
 
     OUTPUT_FILE="$SESSION_OUTPUT_DIR/${SESSION_CODE}_${EXERCISE_ID}.mp4"
     LOG_FILE="$SESSION_OUTPUT_DIR/${SESSION_CODE}_${EXERCISE_ID}.ffmpeg.log"
+
+    # Never overwrite an existing recording
+    if [ -e "$OUTPUT_FILE" ]; then
+        echo "Error: Recording already exists: $OUTPUT_FILE" >&2
+        echo "Refusing to overwrite it. Move or rename it first." >&2
+        exit 1
+    fi
 
     echo "Starting recording:"
     echo "  Session Code: $SESSION_CODE"
@@ -144,14 +157,19 @@ start_recording() {
     # -nostdin: prevents ffmpeg from grabbing terminal stdin
     # -c:v libx264 -preset ultrafast -crf 23: fast, low-overhead x264 video compression
     # -c:a aac: standard AAC audio stream
-    ffmpeg -nostdin -y \
+    # -n: never overwrite the output file (second guard after the check above)
+    ffmpeg -nostdin -n \
         $FFMPEG_ARGS \
         -c:v libx264 -preset ultrafast -crf 23 \
         $AUDIO_ENCODE \
         "$OUTPUT_FILE" > "$LOG_FILE" 2>&1 &
 
     REC_PID=$!
-    echo "$REC_PID" > "$PID_FILE"
+    if ! printf '%s\n%s\n' "$REC_PID" "$OUTPUT_FILE" > "$PID_FILE"; then
+        echo "Error: Could not write $PID_FILE. Stopping ffmpeg." >&2
+        kill -INT "$REC_PID" 2>/dev/null
+        exit 1
+    fi
 
     # Give ffmpeg a brief moment to check if it immediately failed (e.g. format unsupported or audio busy)
     sleep 0.5
@@ -171,44 +189,76 @@ stop_recording() {
         exit 0
     fi
 
-    PID=$(cat "$PID_FILE")
+    PID=$(head -n 1 "$PID_FILE")
+    OUTPUT_FILE=$(sed -n 2p "$PID_FILE")
+    LOG_FILE="${OUTPUT_FILE%.mp4}.ffmpeg.log"
+    FAILED=0
+
     if ! kill -0 "$PID" 2>/dev/null; then
-        echo "Process $PID is not running. Cleaning up stale PID file."
-        rm -f "$PID_FILE"
-        exit 0
+        # ffmpeg exited on its own before we asked it to stop: the recording
+        # was interrupted (camera unplugged, device busy, disk full, ...)
+        echo "Error: ffmpeg (PID $PID) stopped unexpectedly during recording." >&2
+        FAILED=1
+    else
+        echo "Stopping recording (PID: $PID)..."
+        # Send SIGINT (interrupt) so ffmpeg finalizes the MP4 container and audio buffers properly
+        kill -INT "$PID" 2>/dev/null
+
+        # Wait up to 10 seconds for clean exit
+        WAIT_COUNT=0
+        while kill -0 "$PID" 2>/dev/null; do
+            sleep 0.5
+            WAIT_COUNT=$((WAIT_COUNT + 1))
+            if [ "$WAIT_COUNT" -ge 20 ]; then
+                echo "Warning: ffmpeg did not stop gracefully within 10s, forcing stop (SIGTERM)..." >&2
+                kill -TERM "$PID" 2>/dev/null
+                FAILED=1
+                break
+            fi
+        done
     fi
 
-    echo "Stopping recording (PID: $PID)..."
-    # Send SIGINT (interrupt) so ffmpeg finalizes the MP4 container and audio buffers properly
-    kill -INT "$PID" 2>/dev/null
-
-    # Wait up to 10 seconds for clean exit
-    WAIT_COUNT=0
-    while kill -0 "$PID" 2>/dev/null; do
-        sleep 0.5
-        WAIT_COUNT=$((WAIT_COUNT + 1))
-        if [ "$WAIT_COUNT" -ge 20 ]; then
-            echo "Warning: ffmpeg did not stop gracefully within 10s, forcing stop (SIGTERM)..."
-            kill -TERM "$PID" 2>/dev/null
-            break
-        fi
-    done
-
     rm -f "$PID_FILE"
-    echo "Recording stopped."
+
+    # Check the result
+    if [ -z "$OUTPUT_FILE" ]; then
+        echo "Warning: Output file unknown (old $PID_FILE format); cannot verify recording." >&2
+        echo "Recording stopped."
+        exit 0
+    fi
+    if [ ! -s "$OUTPUT_FILE" ]; then
+        echo "Error: Recording file is missing or empty: $OUTPUT_FILE" >&2
+        FAILED=1
+    elif command -v ffprobe >/dev/null 2>&1 && \
+         ! ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUTPUT_FILE" >/dev/null 2>&1; then
+        echo "Error: Recording file is not a readable video: $OUTPUT_FILE" >&2
+        FAILED=1
+    fi
+
+    if [ "$FAILED" -ne 0 ]; then
+        echo "Recording FAILED. See log: $LOG_FILE" >&2
+        exit 1
+    fi
+
+    echo "Recording stopped: $OUTPUT_FILE"
 }
 
 status_recording() {
     if [ -f "$PID_FILE" ]; then
-        PID=$(cat "$PID_FILE")
+        PID=$(head -n 1 "$PID_FILE")
         if kill -0 "$PID" 2>/dev/null; then
             echo "Recording is ACTIVE (PID: $PID)."
+            OUTPUT_FILE=$(sed -n 2p "$PID_FILE")
+            [ -n "$OUTPUT_FILE" ] && echo "Output file: $OUTPUT_FILE"
             if [ -f "$SESSION_FILE" ]; then
                 SESSION_DIR=$(cat "$SESSION_FILE")
                 echo "Session directory: $SESSION_DIR"
             fi
             exit 0
         fi
+        echo "Recording process (PID: $PID) is no longer running."
+        echo "Run '$0 stop' to check the result and clean up."
+        exit 1
     fi
     echo "No recording in progress."
 }

@@ -4,6 +4,7 @@ SESSION_FILE=".session"
 ACTIVE_EXERCISE_FILE=".active_exercise"
 SCRIPT_DIR=$(dirname "$0")
 REC_SCRIPT="$SCRIPT_DIR/rec.sh"
+. "$SCRIPT_DIR/lib.sh"
 RECORD_VIDEO=""
 
 usage() {
@@ -48,19 +49,31 @@ CSV_FILE="$SESSION_DIR/exercises.csv"
 
 # Get session code from session.yml
 SESSION_YML="$SESSION_DIR/session.yml"
-SESSION_CODE=$(awk -F': ' '/^code:/ {print $2}' "$SESSION_YML")
+SESSION_CODE=$(awk -F': ' '/^code:/ {print $2}' "$SESSION_YML" 2>/dev/null)
+if [ -z "$SESSION_CODE" ]; then
+    echo "Error: Could not read session code from $SESSION_YML" >&2
+    exit 1
+fi
 
 # Create CSV if needed
-[ -f "$CSV_FILE" ] || \
-    echo "exercise_id,exercise_uuid,turn_id,user_uuid,start_time,stop_time,duration_seconds" > "$CSV_FILE"
+if [ ! -f "$CSV_FILE" ]; then
+    if ! echo "exercise_id,exercise_uuid,turn_id,user_uuid,start_time,stop_time,duration_seconds" > "$CSV_FILE"; then
+        echo "Error: Could not create $CSV_FILE" >&2
+        exit 1
+    fi
+fi
 
 # Determine next exercise ID
 LAST_EX_ID=$(tail -n 1 "$CSV_FILE" | cut -d, -f1)
 
 if [ "$LAST_EX_ID" = "exercise_id" ] || [ -z "$LAST_EX_ID" ]; then
     EX_NUM=1
+elif LAST_EX_ID=$(normalize_id "$LAST_EX_ID"); then
+    # 10# forces decimal so 08/09 are not read as octal
+    EX_NUM=$((10#$LAST_EX_ID + 1))
 else
-    EX_NUM=$(expr "$LAST_EX_ID" + 1)
+    echo "Error: Last row of $CSV_FILE has an invalid exercise_id." >&2
+    exit 1
 fi
 
 EXERCISE_ID=$(printf "%02d" "$EX_NUM")
@@ -72,16 +85,13 @@ clear
 while true; do
     TURN_INPUT=$(gum input --prompt "Turn ID (numbers only, e.g., 1): " --placeholder "1")
 
-    # Check if input consists solely of digits
-    if ! printf '%s\n' "$TURN_INPUT" | grep -Eq '^[0-9]+$'; then
-        gum style --foreground 196 "Invalid input. Turn ID must be a number." >&2
+    # Parse as a decimal number and format with two digits (e.g. 1 -> 01, 08 -> 08)
+    if ! TURN_ID=$(normalize_id "$TURN_INPUT"); then
+        gum style --foreground 196 "Invalid input. Turn ID must be a positive number." >&2
         gum confirm "Retry?" || exit 1
         clear
         continue
     fi
-
-    # Format as a two-digit number (e.g., 1 -> 01)
-    TURN_ID=$(printf "%02d" "$TURN_INPUT")
 
     # Check if the TURN_ID exists in subjects.csv
     if [ ! -f "$SUBJECTS_CSV" ]; then
@@ -89,9 +99,9 @@ while true; do
         exit 1
     fi
 
-    if grep -q "^$TURN_ID," "$SUBJECTS_CSV"; then
+    if [ -n "$(csv_field_by_key "$SUBJECTS_CSV" "$TURN_ID" 1)" ]; then
         # Turn ID found, get user_uuid from subjects.csv
-        USER_UUID=$(grep "^$TURN_ID," "$SUBJECTS_CSV" | cut -d, -f3)
+        USER_UUID=$(csv_field_by_key "$SUBJECTS_CSV" "$TURN_ID" 3)
         if [ -z "$USER_UUID" ]; then
             gum style --foreground 196 "Error: Could not find user_uuid for Turn ID $TURN_ID" >&2
             exit 1
@@ -114,12 +124,16 @@ if [ -z "$RECORD_VIDEO" ]; then
 fi
 
 RECORDING_ACTIVE=0
+RECORDING_OK=0
 printf '%s\n' "$EXERCISE_ID" > "$ACTIVE_EXERCISE_FILE"
 
 cleanup() {
     stty echo 2>/dev/null || true
     if [ "$RECORDING_ACTIVE" -eq 1 ] && [ -x "$REC_SCRIPT" ]; then
-        "$REC_SCRIPT" stop
+        # rec.sh stop exits non-zero if ffmpeg died or the file is unusable
+        if "$REC_SCRIPT" stop; then
+            RECORDING_OK=1
+        fi
         RECORDING_ACTIVE=0
     fi
     rm -f "$ACTIVE_EXERCISE_FILE"
@@ -184,20 +198,38 @@ cleanup
 # Generate exercise_uuid with session code as prefix
 EXERCISE_UUID="${SESSION_CODE}_$(printf '%02d' "$EX_NUM")"
 
-# Append to exercises CSV
-printf '%s,%s,%s,%s,%s,%s,%s\n' \
+# Append to exercises CSV. The timing record is always kept, even if the
+# video recording failed (the failure is reported below and in the ffmpeg log).
+ROW=$(printf '%s,%s,%s,%s,%s,%s,%s' \
     "$EXERCISE_ID" \
     "$EXERCISE_UUID" \
     "$TURN_ID" \
     "$USER_UUID" \
     "$START_TIME" \
     "$STOP_TIME" \
-    "$DURATION" \
-    >> "$CSV_FILE"
+    "$DURATION")
+if ! printf '%s\n' "$ROW" >> "$CSV_FILE"; then
+    echo >&2
+    gum style --foreground 196 --bold "ERROR: Could not write to $CSV_FILE" >&2
+    echo "Record this row manually:" >&2
+    echo "$ROW" >&2
+    exit 1
+fi
 
-clear
-echo
+if [ "$VIDEO_RECORDED" -eq 1 ] && [ "$RECORDING_OK" -ne 1 ]; then
+    # Keep the screen so the rec.sh error stays visible
+    echo
+else
+    clear
+    echo
+fi
 gum style --foreground 46 --bold "Exercise $EXERCISE_ID saved successfully! Duration: ${DURATION}s"
 if [ "$VIDEO_RECORDED" -eq 1 ]; then
-    gum style --foreground 46 "Video recording saved (${SESSION_CODE}_${EXERCISE_ID}.mp4)."
+    if [ "$RECORDING_OK" -eq 1 ]; then
+        gum style --foreground 46 "Video recording saved (${SESSION_CODE}_${EXERCISE_ID}.mp4)."
+    else
+        gum style --foreground 196 --bold "WARNING: Video recording for exercise $EXERCISE_ID FAILED (${SESSION_CODE}_${EXERCISE_ID}.mp4)."
+        gum style --foreground 196 "The timing record was saved. See the .ffmpeg.log next to the video for details."
+        exit 2
+    fi
 fi
