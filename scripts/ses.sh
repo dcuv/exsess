@@ -8,15 +8,22 @@ create_session() {
     CREATED_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
     DIR="$(pwd)/data/sessions/$CODE"
-    mkdir -p "$DIR"
+    if ! mkdir -p "$DIR"; then
+        echo "Error: Could not create session directory: $DIR" >&2
+        exit 1
+    fi
 
-    cat > "$DIR/session.yml" <<EOF
+    if ! cat > "$DIR/session.yml" <<EOF
 id: $UUID
 code: $CODE
 created: $CREATED_DATE
 description: ""
 location: ""
 EOF
+    then
+        echo "Error: Could not write $DIR/session.yml" >&2
+        exit 1
+    fi
 
     # Record session in data/sessions.csv
     SESSIONS_CSV="$(pwd)/data/sessions.csv"
@@ -25,9 +32,15 @@ EOF
     fi
     # Relative path from repository data root
     RELATIVE_PATH="sessions/$CODE"
-    printf '%s,%s,%s\n' "$CODE" "$RELATIVE_PATH" "$CREATED_DATE" >> "$SESSIONS_CSV"
+    if ! printf '%s,%s,%s\n' "$CODE" "$RELATIVE_PATH" "$CREATED_DATE" >> "$SESSIONS_CSV"; then
+        echo "Error: Could not record session in $SESSIONS_CSV" >&2
+        exit 1
+    fi
 
-    printf '%s\n' "$DIR" > "$SESSION_FILE"
+    if ! printf '%s\n' "$DIR" > "$SESSION_FILE"; then
+        echo "Error: Could not write $SESSION_FILE" >&2
+        exit 1
+    fi
     echo "Session opened:"
     echo "$DIR"
     echo "Code: $CODE"
@@ -63,11 +76,21 @@ export_exercises() {
     fi
 
     DEST_DIR="$(pwd)/data"
-    mkdir -p "$DEST_DIR"
+    if ! mkdir -p "$DEST_DIR"; then
+        echo "Error: Could not create $DEST_DIR" >&2
+        return 1
+    fi
 
     DEST_FILE="$DEST_DIR/${YYMMDD}_${SESSID}.exercises.csv"
+    TMP_FILE="$DEST_FILE.tmp.$$"
 
-    cp "$EX_CSV" "$DEST_FILE"
+    # Copy to a temporary file first so a failed copy never leaves a
+    # truncated export in place
+    if ! cp "$EX_CSV" "$TMP_FILE" || ! mv -f "$TMP_FILE" "$DEST_FILE"; then
+        rm -f "$TMP_FILE"
+        echo "Error: Could not export exercises.csv to $DEST_FILE" >&2
+        return 1
+    fi
     echo "Copied exercises.csv to $DEST_FILE"
 }
 
@@ -75,7 +98,10 @@ close_session() {
     if [ -f "$SESSION_FILE" ]; then
         SESSION_DIR=$(cat "$SESSION_FILE")
 
-        export_exercises "$SESSION_DIR"
+        if ! export_exercises "$SESSION_DIR"; then
+            echo "Session NOT closed. Fix the problem above and run '$0 close' again." >&2
+            exit 1
+        fi
 
         rm -f "$SESSION_FILE"
         echo "Session closed."
