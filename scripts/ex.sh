@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SESSION_FILE=".session"
-ACTIVE_TURN_FILE=".active_turn"
+ACTIVE_EXERCISE_FILE=".active_exercise"
 SCRIPT_DIR=$(dirname "$0")
 REC_SCRIPT="$SCRIPT_DIR/rec.sh"
 RECORD_VIDEO=""
@@ -114,7 +114,7 @@ if [ -z "$RECORD_VIDEO" ]; then
 fi
 
 RECORDING_ACTIVE=0
-printf '%s\n' "$TURN_ID" > "$ACTIVE_TURN_FILE"
+printf '%s\n' "$EXERCISE_ID" > "$ACTIVE_EXERCISE_FILE"
 
 cleanup() {
     stty echo 2>/dev/null || true
@@ -122,7 +122,7 @@ cleanup() {
         "$REC_SCRIPT" stop
         RECORDING_ACTIVE=0
     fi
-    rm -f "$ACTIVE_TURN_FILE"
+    rm -f "$ACTIVE_EXERCISE_FILE"
 }
 
 trap 'cleanup; exit 130' INT TERM
@@ -131,7 +131,7 @@ if [ "$RECORD_VIDEO" = "yes" ]; then
     if [ ! -x "$REC_SCRIPT" ]; then
         gum style --foreground 196 "Recording script not found or not executable: $REC_SCRIPT" >&2
         gum confirm "Continue exercise without video?" || { cleanup; exit 1; }
-    elif "$REC_SCRIPT" start "$TURN_ID"; then
+    elif "$REC_SCRIPT" start "$EXERCISE_ID"; then
         RECORDING_ACTIVE=1
     else
         gum style --foreground 196 "Failed to start video recording." >&2
@@ -142,7 +142,7 @@ fi
 clear
 gum style --bold "Exercise $EXERCISE_ID Started for Turn ID: $TURN_ID"
 if [ "$RECORDING_ACTIVE" -eq 1 ]; then
-    gum style --foreground 196 --bold "● REC: Video recording active (${SESSION_CODE}_${TURN_ID}.mp4)"
+    gum style --foreground 196 --bold "● REC: Video recording active (${SESSION_CODE}_${EXERCISE_ID}.mp4)"
 fi
 echo "Press 'q' to stop the timer."
 echo
@@ -199,5 +199,5 @@ clear
 echo
 gum style --foreground 46 --bold "Exercise $EXERCISE_ID saved successfully! Duration: ${DURATION}s"
 if [ "$VIDEO_RECORDED" -eq 1 ]; then
-    gum style --foreground 46 "Video recording saved (${SESSION_CODE}_${TURN_ID}.mp4)."
+    gum style --foreground 46 "Video recording saved (${SESSION_CODE}_${EXERCISE_ID}.mp4)."
 fi

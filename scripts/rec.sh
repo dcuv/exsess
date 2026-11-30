@@ -2,7 +2,7 @@
 
 SESSION_FILE=".session"
 PID_FILE=".rec.pid"
-ACTIVE_TURN_FILE=".active_turn"
+ACTIVE_EXERCISE_FILE=".active_exercise"
 
 # Default output directory for video captures
 OUTPUT_DIR="${OUTPUT_DIR:-$HOME/Videos/exsess}"
@@ -21,13 +21,13 @@ AUDIO_SOURCE="${AUDIO_SOURCE:-pulse}"
 AUDIO_DEV="${AUDIO_DEV:-default}"
 
 usage() {
-    echo "Usage: $0 {start [turn_id]|stop|status}"
+    echo "Usage: $0 {start [exercise_id]|stop|status}"
     echo ""
     echo "Commands:"
-    echo "  start [turn_id]  Start recording for a given Turn ID (e.g. 01 or 1)."
-    echo "                   If turn_id is omitted, checks $ACTIVE_TURN_FILE."
-    echo "  stop             Stop current recording and flush MP4 cleanly."
-    echo "  status           Show recording status and details."
+    echo "  start [exercise_id]  Start recording for a given Exercise ID (e.g. 01 or 1)."
+    echo "                       If exercise_id is omitted, checks $ACTIVE_EXERCISE_FILE."
+    echo "  stop                 Stop current recording and flush MP4 cleanly."
+    echo "  status               Show recording status and details."
     echo ""
     echo "Environment Variables (optional overrides):"
     echo "  OUTPUT_DIR       Destination directory (default: ~/Videos/exsess)"
@@ -80,26 +80,26 @@ start_recording() {
         fi
     fi
 
-    # Determine TURN_ID:
+    # Determine EXERCISE_ID:
     # 1. First argument to start
-    # 2. Or fallback to .active_turn file
-    TURN_INPUT="$1"
-    if [ -z "$TURN_INPUT" ] && [ -f "$ACTIVE_TURN_FILE" ]; then
-        TURN_INPUT=$(cat "$ACTIVE_TURN_FILE")
+    # 2. Or fallback to .active_exercise file
+    EXERCISE_INPUT="$1"
+    if [ -z "$EXERCISE_INPUT" ] && [ -f "$ACTIVE_EXERCISE_FILE" ]; then
+        EXERCISE_INPUT=$(cat "$ACTIVE_EXERCISE_FILE")
     fi
 
-    if [ -z "$TURN_INPUT" ]; then
-        echo "Error: Turn ID is required."
-        echo "Usage: $0 start <turn_id>"
+    if [ -z "$EXERCISE_INPUT" ]; then
+        echo "Error: Exercise ID is required."
+        echo "Usage: $0 start <exercise_id>"
         exit 1
     fi
 
     # Validate numeric and format to 2 digits (e.g. 1 -> 01)
-    if ! printf '%s\n' "$TURN_INPUT" | grep -Eq '^[0-9]+$'; then
-        echo "Error: Turn ID must be numeric (e.g. 1, 01)." >&2
+    if ! printf '%s\n' "$EXERCISE_INPUT" | grep -Eq '^[0-9]+$'; then
+        echo "Error: Exercise ID must be numeric (e.g. 1, 01)." >&2
         exit 1
     fi
-    TURN_ID=$(printf "%02d" "$TURN_INPUT")
+    EXERCISE_ID=$(printf "%02d" "$EXERCISE_INPUT")
 
     # Check video device
     if [ ! -e "$VIDEO_DEV" ]; then
@@ -111,12 +111,12 @@ start_recording() {
     SESSION_OUTPUT_DIR="$OUTPUT_DIR/$SESSION_CODE"
     mkdir -p "$SESSION_OUTPUT_DIR"
 
-    OUTPUT_FILE="$SESSION_OUTPUT_DIR/${SESSION_CODE}_${TURN_ID}.mp4"
-    LOG_FILE="$SESSION_OUTPUT_DIR/${SESSION_CODE}_${TURN_ID}.ffmpeg.log"
+    OUTPUT_FILE="$SESSION_OUTPUT_DIR/${SESSION_CODE}_${EXERCISE_ID}.mp4"
+    LOG_FILE="$SESSION_OUTPUT_DIR/${SESSION_CODE}_${EXERCISE_ID}.ffmpeg.log"
 
     echo "Starting recording:"
     echo "  Session Code: $SESSION_CODE"
-    echo "  Turn ID:      $TURN_ID"
+    echo "  Exercise ID:  $EXERCISE_ID"
     echo "  Video:        $VIDEO_DEV ($VIDEO_SIZE @ ${FRAMERATE}fps, $INPUT_FORMAT)"
     if [ "$AUDIO_SOURCE" = "none" ]; then
         echo "  Audio:        Disabled"

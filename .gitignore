@@ -4,7 +4,7 @@
 # Active session and recording markers
 .session
 .rec.pid
-.active_turn
+.active_exercise
 
 # VeraCrypt container files
 *.hc
