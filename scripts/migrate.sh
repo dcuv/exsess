@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 
 # Migration script: Add user_uuid to existing session data
 # This script updates existing subjects.csv and exercises.csv files
@@ -44,6 +44,47 @@ if [ -z "$SUBJECTS_FILES" ]; then
     exit 0
 fi
 
+# Supported schemas. Anything else is rejected before any file is modified,
+# so fields are never shifted or mixed up.
+SUBJECTS_LEGACY="turn_id,record_uuid,user_id,age,weight,height,gender,main_hand,share"
+SUBJECTS_CURRENT="turn_id,record_uuid,user_uuid,user_id,age,weight,height,gender,main_hand,share"
+EXERCISES_LEGACY="exercise_id,turn_id,start_time,stop_time,duration_seconds"
+EXERCISES_CURRENT="exercise_id,exercise_uuid,turn_id,user_uuid,start_time,stop_time,duration_seconds"
+
+header_of() {
+    head -n 1 "$1" 2>/dev/null | tr -d '\r'
+}
+
+SCHEMA_ERRORS=0
+for SUBJECTS_CSV in $SUBJECTS_FILES; do
+    H=$(header_of "$SUBJECTS_CSV")
+    if [ "$H" != "$SUBJECTS_LEGACY" ] && [ "$H" != "$SUBJECTS_CURRENT" ]; then
+        echo "Error: Unsupported subjects.csv header in $SUBJECTS_CSV:" >&2
+        echo "  $H" >&2
+        SCHEMA_ERRORS=$((SCHEMA_ERRORS + 1))
+    fi
+    EXERCISES_CSV="$(dirname "$SUBJECTS_CSV")/exercises.csv"
+    if [ -f "$EXERCISES_CSV" ]; then
+        H=$(header_of "$EXERCISES_CSV")
+        if [ "$H" != "$EXERCISES_LEGACY" ] && [ "$H" != "$EXERCISES_CURRENT" ]; then
+            echo "Error: Unsupported exercises.csv header in $EXERCISES_CSV:" >&2
+            echo "  $H" >&2
+            SCHEMA_ERRORS=$((SCHEMA_ERRORS + 1))
+        fi
+    fi
+done
+if [ "$SCHEMA_ERRORS" -ne 0 ]; then
+    echo >&2
+    echo "Aborting: $SCHEMA_ERRORS file(s) have an unsupported schema. No files were modified." >&2
+    echo "Supported subjects.csv headers:" >&2
+    echo "  $SUBJECTS_LEGACY" >&2
+    echo "  $SUBJECTS_CURRENT" >&2
+    echo "Supported exercises.csv headers:" >&2
+    echo "  $EXERCISES_LEGACY" >&2
+    echo "  $EXERCISES_CURRENT" >&2
+    exit 1
+fi
+
 SUBJECTS_MIGRATED=0
 EXERCISES_MIGRATED=0
 TOTAL_SESSIONS=0
@@ -83,10 +124,8 @@ for SUBJECTS_CSV in $SUBJECTS_FILES; do
     
     # ========== MIGRATE subjects.csv ==========
     
-    # Check if file already has user_uuid column
-    HEADER=$(head -n 1 "$SUBJECTS_CSV" 2>/dev/null)
     
-    if echo "$HEADER" | grep -q "user_uuid"; then
+    if [ "$(header_of "$SUBJECTS_CSV")" = "$SUBJECTS_CURRENT" ]; then
         echo "  ✓ subjects.csv already has user_uuid column"
     else
         echo "  → Migrating subjects.csv..."
@@ -153,10 +192,8 @@ for SUBJECTS_CSV in $SUBJECTS_FILES; do
             echo "  ✗ Warning: Could not find session code in $SESSION_YML"
             echo "    Skipping exercises.csv migration for this session"
         else
-            # Check if file already has exercise_uuid column
-            HEADER=$(head -n 1 "$EXERCISES_CSV" 2>/dev/null)
             
-            if echo "$HEADER" | grep -q "exercise_uuid"; then
+            if [ "$(header_of "$EXERCISES_CSV")" = "$EXERCISES_CURRENT" ]; then
                 echo "  ✓ exercises.csv already has exercise_uuid and user_uuid columns"
             else
                 echo "  → Migrating exercises.csv..."
