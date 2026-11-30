@@ -20,7 +20,10 @@ exsess/ (mounted at ~/mnt/vera)
 │   ├── new.sh      # Register new participant (interactive form)
 │   ├── ex.sh       # Exercise timer and temporal logging
 │   ├── rec.sh      # Webcam & audio video recording
+│   ├── lib.sh      # Shared helpers (ID parsing, validation), sourced by other scripts
 │   └── migrate.sh  # Migrate existing data to include user_uuid
+├── tests/
+│   └── run.sh      # Test suite (synthetic data, fake gum/ffmpeg)
 └── data/
     ├── users.csv    # Global persistent user UUID mapping
     ├── sessions.csv # Registry mapping session code to session path and creation date
@@ -144,6 +147,7 @@ Manages experiment sessions with hierarchical directory structure and metadata.
 - **`close`** - Close the current session
   - Exports `exercises.csv` to `data/` as `YYMMDD_CODE.exercises.csv`
   - Removes `.session` marker file
+  - If the export fails (e.g. disk full, permissions), the session is **not** closed: `.session` is kept so you can fix the problem and run `close` again
 
 - **`status`** - Display current session information
   - Shows session directory, ID, code, creation time, description, and location
@@ -161,7 +165,7 @@ Comprehensive participant registration with form-based input using `gum`. Regist
 ```
 
 **Collected Data:**
-- **DNI** - National ID (required)
+- **DNI** - National ID (required, letters and digits only, e.g. `12345678Z`; spaces, commas, hyphens and symbols are rejected)
 - **Age** - Years (numeric, optional)
 - **Height** - Centimeters (numeric, optional)
 - **Weight** - Kilograms (numeric, optional)
@@ -173,6 +177,8 @@ Comprehensive participant registration with form-based input using `gum`. Regist
 - Appends record to `session_dir/subjects.csv`
 - Displays assigned Turn ID (formatted as 2 digits, e.g., "01", "02")
 - Generates time-based UUID v7 for record identification
+- Returning participants are matched by exact DNI in `data/users.csv` and keep their `user_uuid`
+- If any file cannot be written, the participant is reported as **not registered**
 
 ### `user.sh` - Quick User Registration
 
@@ -211,7 +217,7 @@ Records the precise start and stop times when each participant performs their as
 - `-h`, `--help`: Show help message
 
 **Interactive Flow:**
-1. Prompts for Turn ID (numeric input only)
+1. Prompts for Turn ID (numeric input only; `8`, `08` and `008` all mean turn 08)
 2. Asks whether to record video automatically (unless `--rec` or `--no-rec` is passed)
 3. Starts `rec.sh` (if enabled) and displays live timer (`HH:MM:SS` format)
 4. Press 'q' or 'Q' to stop the timer (and cleanly finalize video recording)
@@ -226,6 +232,10 @@ Records the precise start and stop times when each participant performs their as
   - `start_time` - ISO 8601 timestamp (UTC) — when participant began task
   - `stop_time` - ISO 8601 timestamp (UTC) — when participant finished task
   - `duration_seconds` - Elapsed time in seconds
+
+**Exit codes:** `0` success, `1` error (no row written, or the row could not be written — it is then printed so you can add it by hand), `2` timing row saved but the **video recording failed** (a red warning is shown).
+
+**Video failures:** If ffmpeg stops during the exercise (camera unplugged, disk full, ...) or the file is missing or unreadable, the exercise timing is still saved to `exercises.csv` and a warning is shown. `exercises.csv` has no column for recording status, so the CSV format stays the same for existing tools. To check whether an exercise has a video, look for `SESSION_CODE_EXERCISE_ID.mp4`, and read the `.ffmpeg.log` next to it for details.
 
 **Data Labeling:** Use `start_time`, `stop_time`, and `user_uuid` to label corresponding video frames and sensor readings collected during the participant's performance.
 
@@ -246,6 +256,11 @@ Records webcam video and microphone audio with `ffmpeg`. Normally started and st
 
 If `exercise_id` is omitted, `rec.sh` reads it from `.active_exercise` (written by `ex.sh` while an exercise is running).
 
+**Safety checks:**
+- `start` refuses to overwrite an existing recording and exits with an error. Move or rename the old file first.
+- `stop` exits non-zero and prints `Recording FAILED` if ffmpeg stopped on its own during the recording, had to be force-killed, or left a missing, empty or unreadable file (checked with `ffprobe`).
+- `status` exits non-zero if the recording process died; run `stop` to check the result and clean up.
+
 **Output:**
 - `$OUTPUT_DIR/SESSION_CODE/SESSION_CODE_EXERCISE_ID.mp4` (e.g. `~/Videos/exsess/A1B2C3/A1B2C3_01.mp4`)
 - `SESSION_CODE_EXERCISE_ID.ffmpeg.log` alongside it
@@ -263,14 +278,18 @@ Migrates existing session data to include persistent user UUIDs. Use this when u
 ```
 
 **What it does:**
-1. Creates `data/users.csv` if it doesn't exist
-2. Finds all existing `subjects.csv` files in dated session directories
-3. For each file without `user_uuid` column:
+1. Checks the header of every `subjects.csv` and `exercises.csv` first. Only these schemas are supported:
+   - `subjects.csv`: `turn_id,record_uuid,user_id,age,weight,height,gender,main_hand,share` (legacy, migrated) or the current schema (skipped)
+   - `exercises.csv`: `exercise_id,turn_id,start_time,stop_time,duration_seconds` (legacy, migrated) or the current schema (skipped)
+   - Any other header aborts the migration **before any file is modified**
+2. Creates `data/users.csv` if it doesn't exist
+3. Finds all existing `subjects.csv` files in session directories
+4. For each file with the legacy schema:
    - Generates persistent UUID for each unique user_id
    - Adds `user_uuid` column to subjects.csv
    - Updates data/users.csv with user registry
    - Creates backup as `subjects.csv.backup`
-4. Reuses existing UUIDs if user registered in multiple sessions
+5. Reuses existing UUIDs if user registered in multiple sessions
 
 **Output:**
 - Updated subjects.csv files with new `user_uuid` column
@@ -412,7 +431,7 @@ data/
 - A `.session` file tracks the currently active experiment session
 - Scripts prevent overlapping sessions (can't open while one is active)
 - All timestamps are in ISO 8601 format (UTC) for precise cross-system synchronization
-- Turn IDs are zero-padded to 2 digits (01, 02, 03...) for consistent file naming
+- Turn IDs and exercise IDs are zero-padded to 2 digits (01, 02, 03...) and always read as decimal (`08` is eight, `010` is ten)
 - Exercise IDs auto-increment per session
 - UUID v7 enables natural time-based sorting of records
 - **User UUID Persistence:** `user_uuid` remains constant across sessions for multi-session ML training
@@ -432,8 +451,19 @@ data/
 | `cryptsetup: command not found` | Install cryptsetup (see Prerequisites) |
 | "Permission denied" when mounting | Ensure you have sudo access; `extra/vc.sh` requires root privileges |
 | Volume already mounted | Run `./extra/vc.sh umount` first, then try again |
+| `rec.sh`: "Recording already exists" | A video for that exercise is already there. Move or rename it, then start again |
+| `ex.sh` warns "Video recording ... FAILED" | Timing was saved. Check the `.ffmpeg.log` next to the video, the camera connection and free disk space |
+| `ses.sh close`: "Session NOT closed" | The exercises export failed. Fix the error shown (disk space, permissions) and run `close` again |
 | Timer not responding to 'q' | Ensure terminal is in proper state; use Ctrl+C as backup |
 | "Device or resource busy" on unmount | Close all file handles: `lsof +D ~/mnt/vera` to find open files |
+
+## Tests
+
+```bash
+./tests/run.sh
+```
+
+Runs in a temporary directory using synthetic data and fake `gum`, `ffmpeg` and `ffprobe`, so no camera or real participant data is needed. Covers padded turn/exercise IDs, overwrite protection, recording failures, write failures, participant ID validation and migration.
 
 ## License
 
