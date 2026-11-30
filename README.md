@@ -219,8 +219,10 @@ Records the precise start and stop times when each participant performs their as
 
 **Output:**
 - Appends record to `session_dir/exercises.csv` with:
-  - `exercise_id` - Auto-incrementing (01, 02, 03...)
-  - `turn_id` - Associated participant turn
+  - `exercise_id` - Auto-incrementing (01, 02, 03...), identifies the exercise
+  - `exercise_uuid` - `SESSION_CODE_EXERCISE_ID` (e.g. `A1B2C3_01`), same name as the video file
+  - `turn_id` - Participant who performed the exercise (from `subjects.csv`)
+  - `user_uuid` - Persistent participant UUID
   - `start_time` - ISO 8601 timestamp (UTC) — when participant began task
   - `stop_time` - ISO 8601 timestamp (UTC) — when participant finished task
   - `duration_seconds` - Elapsed time in seconds
@@ -228,6 +230,28 @@ Records the precise start and stop times when each participant performs their as
 **Data Labeling:** Use `start_time`, `stop_time`, and `user_uuid` to label corresponding video frames and sensor readings collected during the participant's performance.
 
 **Key Feature:** Each exercise record includes `user_uuid`, making `exercises.csv` self-contained for external video/IMU labeling tools without needing to reference other files.
+
+> **`turn_id` vs `exercise_id`:** `turn_id` identifies a **participant** within a session (assigned by `new.sh`/`user.sh`). `exercise_id` identifies an **exercise** (one timed run of `ex.sh`). A participant can perform several exercises, so video recordings are named by `exercise_id`, never by `turn_id`.
+
+### `rec.sh` - Webcam & Audio Recording
+
+Records webcam video and microphone audio with `ffmpeg`. Normally started and stopped automatically by `ex.sh`, but can be used standalone.
+
+**Usage:**
+```bash
+./scripts/rec.sh start [exercise_id]   # Start recording for an exercise (e.g. 1 or 01)
+./scripts/rec.sh stop                  # Stop and cleanly finalize the MP4
+./scripts/rec.sh status                # Show recording status
+```
+
+If `exercise_id` is omitted, `rec.sh` reads it from `.active_exercise` (written by `ex.sh` while an exercise is running).
+
+**Output:**
+- `$OUTPUT_DIR/SESSION_CODE/SESSION_CODE_EXERCISE_ID.mp4` (e.g. `~/Videos/exsess/A1B2C3/A1B2C3_01.mp4`)
+- `SESSION_CODE_EXERCISE_ID.ffmpeg.log` alongside it
+- The file name matches the `exercise_uuid` column in `exercises.csv`
+
+**Environment Variables (optional):** `OUTPUT_DIR` (default `~/Videos/exsess`), `VIDEO_DEV` (default `/dev/video1`), `VIDEO_SIZE` (default `1920x1080`), `FRAMERATE` (default `60`), `INPUT_FORMAT` (default `mjpeg`), `AUDIO_SOURCE` (`pulse`, `alsa` or `none`), `AUDIO_DEV` (default `default`).
 
 ### `migrate.sh` - Data Migration Tool
 
@@ -297,14 +321,16 @@ turn_id,record_uuid,user_uuid,user_id,age,weight,height,gender,main_hand,share
 
 ### Exercises Data (`exercises.csv`)
 ```
-exercise_id,turn_id,user_uuid,start_time,stop_time,duration_seconds
-01,01,<user_uuid>,2026-11-23T10:05:30Z,2026-11-23T10:06:45Z,75
-02,02,<different_user_uuid>,2026-11-23T10:08:00Z,2026-11-23T10:09:30Z,90
+exercise_id,exercise_uuid,turn_id,user_uuid,start_time,stop_time,duration_seconds
+01,A1B2C3_01,01,<user_uuid>,2026-11-23T10:05:30Z,2026-11-23T10:06:45Z,75
+02,A1B2C3_02,01,<user_uuid>,2026-11-23T10:07:10Z,2026-11-23T10:08:00Z,50
+03,A1B2C3_03,02,<different_user_uuid>,2026-11-23T10:08:00Z,2026-11-23T10:09:30Z,90
 ```
 
 **Purpose:** Self-contained temporal labeling for external tools
-- `exercise_id`: Session-specific exercise sequence
-- `turn_id`: Link to participant demographics in subjects.csv
+- `exercise_id`: Session-specific exercise sequence (one per `ex.sh` run)
+- `exercise_uuid`: `SESSION_CODE_EXERCISE_ID`; also the video file name (`A1B2C3_01.mp4`)
+- `turn_id`: Participant who performed the exercise; links to demographics in subjects.csv
 - `user_uuid`: Persistent participant ID for multi-session correlation
 - `start_time`, `stop_time`: Exact temporal bounds for video/IMU extraction
 - `duration_seconds`: Total elapsed time
